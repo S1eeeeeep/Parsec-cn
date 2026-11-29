@@ -4,7 +4,7 @@
 [![Target](https://img.shields.io/badge/Parsec-150--105c-informational.svg)](#)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-面向 **Windows x64 版 Parsec（已实测适配 `150-105c`）** 的非侵入式、运行时简体中文全量本地汉化工具。无需修改 `C:\Program Files\Parsec` 下的任何官方二进制文件，完整保留官方数字签名与 Windows 服务托管功能。
+面向 **Windows x64 版 Parsec（已实测适配 `150-105c`）** 的非侵入式、运行时简体中文全量本地汉化工具。无需修改 Parsec 官方安装目录中的任何二进制文件，完整保留官方数字签名与 Windows 服务托管功能。
 
 ---
 
@@ -58,6 +58,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ## 使用说明与参数
 
 - **日常启动**：双击桌面 **Parsec** 快捷方式，或运行 `%LOCALAPPDATA%\Parsec-CN\ParsecCN.exe`。
+- **自动识别安装路径 / 自定义路径**：启动器与安装脚本会自动通过 Windows 注册表、系统服务配置及常见安装目录查找官方 `parsecd.exe`（不限默认安装路径）；如需手动指定，可设置环境变量 `PARSEC_EXE` 指向 `parsecd.exe` 的完整路径。
 - **单次注入模式（不驻留守护）**：
   - 命令行传入 `--no-watch`：`ParsecCN.exe --no-watch`
   - 或设置环境变量：`PARSEC_CN_NO_WATCH=1`
@@ -142,12 +143,12 @@ $env:PARSEC_CN_LOG_MISSING = "1"
 
 ## 常见问题 FAQ
 
-1. **为什么不直接修改 `C:\Program Files\Parsec` 下的 DLL？**  
+1. **为什么不直接修改 Parsec 官方安装目录或本地缓存中的文件？**  
    `parsecd.exe` 启动时会调用 `WinVerifyTrust` 验证 `"Parsec Cloud, Inc."` 代码签名，并校验 `appdata.json` 中记录的 SHA-256 哈希；直接二进制修改会导致签名失效无法启动，且每次官方自动更新都会覆盖还原。
 2. **杀毒软件或 Windows Defender 提示拦截怎么办？**  
    由于本项目采用 `CreateRemoteThread(LoadLibraryW)` 运行时注入技术实现非侵入式汉化，部分安全软件可能产生启发式误报。仓库已完全开源且仅依赖 Windows 系统 DLL，您可随时审阅源码并通过 `build.ps1` 本地自编译验证；或在安全软件中将 `%LOCALAPPDATA%\Parsec-CN\` 添加为信任区。
 3. **开启了实验性 WebView2 新版界面（`New UI Preview`）是否受影响？**  
-   本方案针对 Parsec 默认原生 Dear ImGui 界面实现全面汉化（本机默认 `enable_webview=0`）。若在实验性设置中手动启用了 WebView2 网页新版界面，需切回经典界面（`Revert to Old UI`）以获得完整汉化效果。
+   本方案针对 Parsec 默认原生 Dear ImGui 界面实现全面汉化（默认 `enable_webview=0`）。若在实验性设置中手动启用了 WebView2 网页新版界面，需切回经典界面（`Revert to Old UI`）以获得完整汉化效果。
 
 ---
 

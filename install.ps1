@@ -5,7 +5,94 @@ $DistDir = Join-Path $Root "dist"
 $InstallDir = Join-Path $env:LOCALAPPDATA "Parsec-CN"
 $DesktopLnk = Join-Path $env:USERPROFILE "Desktop\Parsec.lnk"
 $BackupJson = Join-Path $InstallDir "shortcut_backup.json"
-$ParsecExe = "C:\Program Files\Parsec\parsecd.exe"
+
+function Resolve-ParsecFromHint {
+    param([string]$Hint)
+    if ([string]::IsNullOrWhiteSpace($Hint)) { return $null }
+    $s = $Hint.Trim()
+    if ($s.StartsWith('"')) {
+        $endQuote = $s.IndexOf('"', 1)
+        if ($endQuote -gt 1) {
+            $s = $s.Substring(1, $endQuote - 1)
+        }
+    }
+    $s = $s.Trim().Trim('"')
+    if ($s -match '^(.*),\s*\d+$') {
+        $s = $Matches[1].Trim().Trim('"')
+    }
+    if ([string]::IsNullOrWhiteSpace($s)) { return $null }
+    if ($s -match '(?i)[\\/]parsecd\.exe$' -and (Test-Path $s)) {
+        return $s
+    }
+    $dir = Split-Path -Parent $s
+    if (-not [string]::IsNullOrWhiteSpace($dir)) {
+        $cand = Join-Path $dir "parsecd.exe"
+        if (Test-Path $cand) { return $cand }
+    }
+    return $null
+}
+
+function Find-ParsecExe {
+    param([string]$ExistingLnkPath)
+
+    if (-not [string]::IsNullOrWhiteSpace($env:PARSEC_EXE)) {
+        $custom = $env:PARSEC_EXE.Trim().Trim('"')
+        if ($custom -and (Test-Path $custom)) { return $custom }
+    }
+
+    if ($ExistingLnkPath -and (Test-Path $ExistingLnkPath)) {
+        try {
+            $shell = New-Object -ComObject WScript.Shell
+            $lnk = $shell.CreateShortcut($ExistingLnkPath)
+            $lnkTarget = $lnk.TargetPath
+            if ($lnkTarget -and ($lnkTarget -match '(?i)[\\/]parsecd\.exe$') -and (Test-Path $lnkTarget)) {
+                return $lnkTarget
+            }
+        } catch {}
+    }
+
+    $uninstallKeys = @(
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Parsec",
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Parsec",
+        "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Parsec"
+    )
+    foreach ($key in $uninstallKeys) {
+        if (Test-Path $key) {
+            $props = Get-ItemProperty $key -ErrorAction SilentlyContinue
+            if ($props.InstallLocation) {
+                $loc = $props.InstallLocation.Trim().Trim('"').TrimEnd('\', '/')
+                if ($loc) {
+                    $cand = Join-Path $loc "parsecd.exe"
+                    if (Test-Path $cand) { return $cand }
+                }
+            }
+            if ($props.DisplayIcon) {
+                $cand = Resolve-ParsecFromHint $props.DisplayIcon
+                if ($cand) { return $cand }
+            }
+        }
+    }
+
+    $svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\Parsec"
+    if (Test-Path $svcKey) {
+        $svcProps = Get-ItemProperty $svcKey -ErrorAction SilentlyContinue
+        if ($svcProps.ImagePath) {
+            $cand = Resolve-ParsecFromHint $svcProps.ImagePath
+            if ($cand) { return $cand }
+        }
+    }
+
+    foreach ($baseDir in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+        if (-not [string]::IsNullOrWhiteSpace($baseDir)) {
+            $cand = Join-Path (Join-Path $baseDir "Parsec") "parsecd.exe"
+            if (Test-Path $cand) { return $cand }
+        }
+    }
+
+    return $null
+}
+
+$ParsecExe = Find-ParsecExe -ExistingLnkPath $DesktopLnk
 
 # 支持两种布局：1) 源码目录（文件在 dist\）；2) Release 解压目录（文件在当前目录）
 $SourceDir = $null
@@ -54,7 +141,7 @@ if (Test-Path $DesktopLnk) {
     $sc.TargetPath = $TargetExe
     $sc.Arguments = ""
     $sc.WorkingDirectory = $InstallDir
-    if (Test-Path $ParsecExe) {
+    if ($ParsecExe -and (Test-Path $ParsecExe)) {
         $sc.IconLocation = "$ParsecExe,0"
     }
     $sc.Description = "Parsec (简体中文版)"
@@ -62,5 +149,5 @@ if (Test-Path $DesktopLnk) {
     Write-Host "已更新桌面快捷方式: $DesktopLnk -> $TargetExe"
 }
 
-Write-Host "安装完成！官方目录 C:\Program Files\Parsec 保持原样未改动。"
+Write-Host "安装完成！Parsec 官方安装目录保持原样未改动。"
 Write-Host "您现在可以通过桌面快捷方式或 $TargetExe 启动中文版 Parsec。"

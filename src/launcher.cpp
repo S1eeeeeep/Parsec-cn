@@ -19,32 +19,161 @@ bool file_exists(const wchar_t* path) {
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-std::wstring find_parsec_exe() {
-    const wchar_t* candidates[] = {
-        L"C:\\Program Files\\Parsec\\parsecd.exe",
-        L"C:\\Program Files (x86)\\Parsec\\parsecd.exe",
+std::wstring trim_ws_and_quotes(std::wstring s) {
+    auto trim_ws = [](std::wstring& str) {
+        while (!str.empty() && (str.front() == L' ' || str.front() == L'\t' || str.front() == L'\r' || str.front() == L'\n')) {
+            str.erase(str.begin());
+        }
+        while (!str.empty() && (str.back() == L' ' || str.back() == L'\t' || str.back() == L'\r' || str.back() == L'\n')) {
+            str.pop_back();
+        }
     };
-    for (const wchar_t* c : candidates) {
-        if (file_exists(c)) return c;
+    trim_ws(s);
+    if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"') {
+        s = s.substr(1, s.size() - 2);
+        trim_ws(s);
+    }
+    return s;
+}
+
+std::wstring strip_trailing_sep(std::wstring s) {
+    while (!s.empty() && (s.back() == L'\\' || s.back() == L'/')) {
+        s.pop_back();
+    }
+    return s;
+}
+
+std::wstring parent_dir(const std::wstring& path) {
+    size_t pos = path.find_last_of(L"\\/");
+    return (pos == std::wstring::npos) ? std::wstring() : path.substr(0, pos);
+}
+
+bool ends_with_icase(const std::wstring& s, const std::wstring& suffix) {
+    if (s.size() < suffix.size()) return false;
+    return _wcsicmp(s.c_str() + (s.size() - suffix.size()), suffix.c_str()) == 0;
+}
+
+std::wstring expand_env(const std::wstring& raw) {
+    if (raw.empty()) return {};
+    DWORD needed = ExpandEnvironmentStringsW(raw.c_str(), nullptr, 0);
+    if (needed == 0) return raw;
+    std::wstring out(needed, L'\0');
+    DWORD written = ExpandEnvironmentStringsW(raw.c_str(), out.data(), needed);
+    if (written == 0) return raw;
+    if (!out.empty() && out.back() == L'\0') out.pop_back();
+    return out;
+}
+
+bool query_reg_string(HKEY root, const wchar_t* subkey, const wchar_t* value_name, std::wstring& out) {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return false;
+    }
+    wchar_t buf[1024] = {};
+    DWORD sz = sizeof(buf);
+    DWORD type = 0;
+    LONG rc = RegQueryValueExW(hKey, value_name, nullptr, &type, reinterpret_cast<LPBYTE>(buf), &sz);
+    RegCloseKey(hKey);
+    if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
+        return false;
+    }
+    std::wstring val(buf);
+    if (type == REG_EXPAND_SZ) {
+        val = expand_env(val);
+    }
+    out = val;
+    return true;
+}
+
+std::wstring resolve_parsec_from_path_hint(std::wstring hint) {
+    hint = trim_ws_and_quotes(hint);
+    if (hint.empty()) return {};
+    // Extract first quoted executable if command line contains arguments (e.g. Service ImagePath)
+    if (hint.front() == L'"') {
+        size_t end_q = hint.find(L'"', 1);
+        if (end_q != std::wstring::npos) {
+            hint = hint.substr(1, end_q - 1);
+        }
+    }
+    // Strip trailing ",0" icon index if present
+    size_t comma = hint.rfind(L',');
+    if (comma != std::wstring::npos) {
+        bool digits = comma + 1 < hint.size();
+        for (size_t i = comma + 1; i < hint.size(); ++i) {
+            if (hint[i] < L'0' || hint[i] > L'9') {
+                digits = false;
+                break;
+            }
+        }
+        if (digits) {
+            hint = trim_ws_and_quotes(hint.substr(0, comma));
+        }
+    }
+    if (ends_with_icase(hint, L"\\parsecd.exe") || ends_with_icase(hint, L"/parsecd.exe") || _wcsicmp(hint.c_str(), L"parsecd.exe") == 0) {
+        if (file_exists(hint.c_str())) return hint;
+    }
+    std::wstring dir = parent_dir(hint);
+    if (!dir.empty()) {
+        std::wstring cand = strip_trailing_sep(dir) + L"\\parsecd.exe";
+        if (file_exists(cand.c_str())) return cand;
+    }
+    return {};
+}
+
+std::wstring find_parsec_exe() {
+    // 1. Optional environment variable override
+    wchar_t env_buf[1024] = {};
+    DWORD env_len = GetEnvironmentVariableW(L"PARSEC_EXE", env_buf, 1024);
+    if (env_len > 0 && env_len < 1024) {
+        std::wstring custom = trim_ws_and_quotes(env_buf);
+        if (!custom.empty() && file_exists(custom.c_str())) {
+            return custom;
+        }
     }
 
-    const wchar_t* reg_keys[] = {
-        L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Parsec",
-        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Parsec",
+    // 2. Windows Registry uninstall entries (HKLM 32/64 + HKCU)
+    struct RegTarget {
+        HKEY root;
+        const wchar_t* subkey;
     };
-    for (const wchar_t* rk : reg_keys) {
-        HKEY hKey = nullptr;
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, rk, 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-            wchar_t buf[MAX_PATH] = {};
-            DWORD sz = sizeof(buf);
-            if (RegQueryValueExW(hKey, L"InstallLocation", nullptr, nullptr, reinterpret_cast<LPBYTE>(buf), &sz) == ERROR_SUCCESS) {
-                std::wstring p = std::wstring(buf) + L"\\parsecd.exe";
-                if (file_exists(p.c_str())) {
-                    RegCloseKey(hKey);
-                    return p;
-                }
+    const RegTarget reg_keys[] = {
+        { HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Parsec" },
+        { HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Parsec" },
+        { HKEY_CURRENT_USER,  L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Parsec" },
+    };
+    for (const auto& rk : reg_keys) {
+        std::wstring loc;
+        if (query_reg_string(rk.root, rk.subkey, L"InstallLocation", loc)) {
+            loc = strip_trailing_sep(trim_ws_and_quotes(loc));
+            if (!loc.empty()) {
+                std::wstring p = loc + L"\\parsecd.exe";
+                if (file_exists(p.c_str())) return p;
             }
-            RegCloseKey(hKey);
+        }
+        std::wstring icon;
+        if (query_reg_string(rk.root, rk.subkey, L"DisplayIcon", icon)) {
+            std::wstring p = resolve_parsec_from_path_hint(icon);
+            if (!p.empty()) return p;
+        }
+    }
+
+    // 3. Windows Service ImagePath
+    std::wstring svc_img;
+    if (query_reg_string(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Parsec", L"ImagePath", svc_img)) {
+        std::wstring p = resolve_parsec_from_path_hint(svc_img);
+        if (!p.empty()) return p;
+    }
+
+    // 4. Standard environment-expanded fallback locations
+    const wchar_t* env_candidates[] = {
+        L"%ProgramFiles%\\Parsec\\parsecd.exe",
+        L"%ProgramFiles(x86)%\\Parsec\\parsecd.exe",
+        L"%LOCALAPPDATA%\\Parsec\\parsecd.exe",
+    };
+    for (const wchar_t* raw : env_candidates) {
+        std::wstring expanded = expand_env(raw);
+        if (!expanded.empty() && file_exists(expanded.c_str())) {
+            return expanded;
         }
     }
     return {};
@@ -265,7 +394,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     std::wstring parsec_exe = find_parsec_exe();
     if (parsec_exe.empty()) {
-        show_error(L"未检测到已安装的 Parsec（C:\\Program Files\\Parsec\\parsecd.exe）。");
+        show_error(L"未检测到已安装的 Parsec。\n请确认已正确安装 Parsec，或设置环境变量 PARSEC_EXE 指定 parsecd.exe 完整路径。");
         return 1;
     }
 

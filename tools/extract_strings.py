@@ -1,15 +1,103 @@
 """Extract UI candidate strings and font metadata from Parsec binaries."""
 
+import argparse
+import glob
 import json
 import os
 import re
 import struct
+import winreg
 import pefile
 
 
-DLL_PATH = os.path.expandvars(r"%APPDATA%\Parsec\parsecd-150-105c.dll")
-EXE_PATH = r"C:\Program Files\Parsec\parsecd.exe"
 OUT_PATH = os.path.join(os.path.dirname(__file__), "extracted_candidates.json")
+
+
+def _resolve_parsec_from_hint(hint: str):
+    if not hint:
+        return None
+    s = hint.strip()
+    if s.startswith('"'):
+        end_q = s.find('"', 1)
+        if end_q > 1:
+            s = s[1:end_q]
+    s = s.strip().strip('"')
+    m = re.match(r"^(.*),\s*\d+$", s)
+    if m:
+        s = m.group(1).strip().strip('"')
+    if not s:
+        return None
+    if s.lower().endswith("parsecd.exe") and os.path.isfile(s):
+        return s
+    parent = os.path.dirname(s)
+    if parent:
+        cand = os.path.join(parent, "parsecd.exe")
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def find_parsec_exe():
+    env_exe = os.environ.get("PARSEC_EXE", "").strip().strip('"')
+    if env_exe and os.path.isfile(env_exe):
+        return env_exe
+
+    reg_targets = [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Parsec"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Parsec"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Parsec"),
+    ]
+    for root, subkey in reg_targets:
+        try:
+            with winreg.OpenKey(root, subkey) as k:
+                for val_name in ("InstallLocation", "DisplayIcon"):
+                    try:
+                        val, _ = winreg.QueryValueEx(k, val_name)
+                    except OSError:
+                        continue
+                    if val_name == "InstallLocation" and isinstance(val, str):
+                        cand = os.path.join(val.strip().strip('"').rstrip("\\/"), "parsecd.exe")
+                        if os.path.isfile(cand):
+                            return cand
+                    elif isinstance(val, str):
+                        cand = _resolve_parsec_from_hint(val)
+                        if cand:
+                            return cand
+        except OSError:
+            pass
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\Parsec") as k:
+            val, _ = winreg.QueryValueEx(k, "ImagePath")
+            if isinstance(val, str):
+                cand = _resolve_parsec_from_hint(os.path.expandvars(val))
+                if cand:
+                    return cand
+    except OSError:
+        pass
+
+    for env_dir in ("%ProgramFiles%", "%ProgramFiles(x86)%", "%LOCALAPPDATA%"):
+        base = os.path.expandvars(env_dir)
+        if base and base != env_dir:
+            cand = os.path.join(base, "Parsec", "parsecd.exe")
+            if os.path.isfile(cand):
+                return cand
+    return None
+
+
+def find_parsec_dll():
+    env_dll = os.environ.get("PARSEC_DLL", "").strip().strip('"')
+    if env_dll and os.path.isfile(env_dll):
+        return env_dll
+
+    parsec_appdata = os.path.expandvars(r"%APPDATA%\Parsec")
+    candidates = glob.glob(os.path.join(parsec_appdata, "parsecd-*.dll"))
+    if candidates:
+        candidates.sort(key=os.path.getmtime, reverse=True)
+        return candidates[0]
+
+    fallback = os.path.join(parsec_appdata, "parsecd-150-105c.dll")
+    return fallback if os.path.isfile(fallback) else None
 
 
 def read_cstr(data: bytes, off: int, max_len: int = 2000):
@@ -182,8 +270,21 @@ def is_likely_internal(s: str) -> bool:
 
 
 def main():
-    pe = pefile.PE(DLL_PATH, fast_load=True)
-    with open(DLL_PATH, "rb") as f:
+    parser = argparse.ArgumentParser(description="Extract UI candidate strings and font metadata from Parsec binaries.")
+    parser.add_argument("--exe", default=None, help="Path to parsecd.exe (overrides auto-detection and PARSEC_EXE)")
+    parser.add_argument("--dll", default=None, help="Path to parsecd-*.dll (overrides auto-detection and PARSEC_DLL)")
+    args = parser.parse_args()
+
+    exe_path = args.exe or find_parsec_exe()
+    dll_path = args.dll or find_parsec_dll()
+
+    if not dll_path or not os.path.isfile(dll_path):
+        raise SystemExit("Could not locate parsecd-*.dll. Pass --dll or set PARSEC_DLL.")
+    if not exe_path or not os.path.isfile(exe_path):
+        raise SystemExit("Could not locate parsecd.exe. Pass --exe or set PARSEC_EXE.")
+
+    pe = pefile.PE(dll_path, fast_load=True)
+    with open(dll_path, "rb") as f:
         dll_data = f.read()
 
     font_calls = extract_font_calls(pe, dll_data)
@@ -203,8 +304,8 @@ def main():
             })
 
     # Also grab parsecd.exe strings
-    exe_pe = pefile.PE(EXE_PATH, fast_load=True)
-    with open(EXE_PATH, "rb") as f:
+    exe_pe = pefile.PE(exe_path, fast_load=True)
+    with open(exe_path, "rb") as f:
         exe_data = f.read()
     exe_refs = collect_refs(exe_pe, exe_data, code_end_rva=0x30000)
     exe_candidates = [
@@ -214,7 +315,7 @@ def main():
     ]
 
     out = {
-        "dll_path": DLL_PATH,
+        "dll_path": os.path.basename(dll_path),
         "font_calls": font_calls,
         "total_refs": len(refs),
         "ui_candidate_count": len(candidates),
