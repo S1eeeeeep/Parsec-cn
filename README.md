@@ -23,7 +23,7 @@
 
 ### 方式一：下载预编译包（推荐）
 
-1. 前往 [Releases](https://github.com/S1eeep-milet/Parsec-cn/releases) 下载最新的 `Parsec-CN-vX.Y.Z-win64.zip` 并解压到任意文件夹。
+1. 前往 [Releases](https://github.com/S1eeeeeep/Parsec-cn/releases) 下载最新的 `Parsec-CN-vX.Y.Z-win64.zip` 并解压到任意文件夹。
 2. 右键使用 PowerShell 运行 `install.ps1`（或在解压目录打开终端执行）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -41,7 +41,7 @@
 
 **构建与安装**：
 ```powershell
-git clone https://github.com/S1eeep-milet/Parsec-cn.git
+git clone https://github.com/S1eeeeeep/Parsec-cn.git
 cd Parsec-cn
 
 # 1. 校验词典并编译输出到 dist\
