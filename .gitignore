@@ -1,0 +1,14 @@
+dist/
+release/
+*.exe
+*.dll
+*.lib
+*.pdb
+*.zip
+*.log
+*.flag
+__pycache__/
+*.pyc
+tools/extracted_candidates.json
+tools/all_app_strings.txt
+tools/raw_ui_strings.txt
